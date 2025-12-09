@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
 import { createBlob, decodeAudioData, decode } from '../services/audioUtils';
-import { Mic, MicOff, Activity, Volume2 } from 'lucide-react';
+import { Mic, MicOff, Activity, Volume2, AlertCircle } from 'lucide-react';
 
 const LiveAudioSession: React.FC = () => {
   const [isConnected, setIsConnected] = useState(false);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'listening' | 'speaking'>('idle');
   const [volume, setVolume] = useState(0);
+  const [error, setError] = useState<string | null>(null);
 
   // Audio Context Refs
   const inputAudioContextRef = useRef<AudioContext | null>(null);
@@ -24,22 +25,26 @@ const LiveAudioSession: React.FC = () => {
     if (isConnected || status === 'connecting') return;
 
     setStatus('connecting');
+    setError(null);
     const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     
     nextStartTimeRef.current = 0;
     
-    // Create contexts
-    // Note: Requesting specific sample rate might be ignored by some browsers but we try
-    const inputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-    const outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
-    
-    inputAudioContextRef.current = inputAudioContext;
-    outputAudioContextRef.current = outputAudioContext;
-
-    const outputNode = outputAudioContext.createGain();
-    outputNode.connect(outputAudioContext.destination);
-
     try {
+      // Create contexts
+      const inputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+      const outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+      
+      // Resume contexts if suspended (browser autoplay policy)
+      if (inputAudioContext.state === 'suspended') await inputAudioContext.resume();
+      if (outputAudioContext.state === 'suspended') await outputAudioContext.resume();
+
+      inputAudioContextRef.current = inputAudioContext;
+      outputAudioContextRef.current = outputAudioContext;
+
+      const outputNode = outputAudioContext.createGain();
+      outputNode.connect(outputAudioContext.destination);
+
       const stream = await navigator.mediaDevices.getUserMedia({ 
         audio: {
           channelCount: 1,
@@ -70,20 +75,20 @@ const LiveAudioSession: React.FC = () => {
             const scriptProcessor = inputAudioContext.createScriptProcessor(4096, 1, 1);
             
             scriptProcessor.onaudioprocess = (audioProcessingEvent) => {
+              if (!sessionPromiseRef.current) return;
+              
               const inputData = audioProcessingEvent.inputBuffer.getChannelData(0);
               const pcmBlob = createBlob(inputData);
               
-              if (sessionPromiseRef.current) {
-                sessionPromiseRef.current.then((session) => {
-                  try {
-                    session.sendRealtimeInput({ media: pcmBlob });
-                  } catch (e) {
-                    console.error("Error sending input:", e);
-                  }
-                }).catch(e => {
-                    // Ignore errors from cancelled sessions
-                });
-              }
+              sessionPromiseRef.current.then((session) => {
+                try {
+                  session.sendRealtimeInput({ media: pcmBlob });
+                } catch (e) {
+                  console.error("Error sending input:", e);
+                }
+              }).catch(e => {
+                  // Ignore errors from cancelled sessions
+              });
             };
 
             inputSource.connect(scriptProcessor);
@@ -153,6 +158,7 @@ const LiveAudioSession: React.FC = () => {
             console.error("Live API Error:", err);
             setIsConnected(false);
             setStatus('idle');
+            setError("Connection failed. Please try again.");
             cleanupResources();
           }
         },
@@ -161,7 +167,7 @@ const LiveAudioSession: React.FC = () => {
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Puck' } }
           },
-          systemInstruction: { parts: [{ text: "You are AgriVoice, a friendly assistant for smallholder farmers. Speak simply, clearly, and concisely. Offer practical advice about crops, weather, and pests." }] },
+          systemInstruction: "You are AgriVoice, a friendly assistant for smallholder farmers. Speak simply, clearly, and concisely. Offer practical advice about crops, weather, and pests.",
         }
       });
 
@@ -170,6 +176,7 @@ const LiveAudioSession: React.FC = () => {
     } catch (e) {
       console.error("Failed to start session:", e);
       setStatus('idle');
+      setError("Could not access microphone or connect.");
       cleanupResources();
     }
   };
@@ -272,7 +279,13 @@ const LiveAudioSession: React.FC = () => {
         </button>
       </div>
 
-      <div className="h-12 flex items-center justify-center">
+      <div className="h-12 flex flex-col items-center justify-center space-y-2">
+        {error && (
+            <div className="flex items-center text-red-600 text-sm font-medium">
+                <AlertCircle className="w-4 h-4 mr-1" />
+                {error}
+            </div>
+        )}
         {status === 'connecting' && <span className="text-green-700 font-medium animate-pulse">Connecting...</span>}
         {status === 'listening' && (
             <div className="flex items-center space-x-2 text-green-700">
@@ -286,7 +299,7 @@ const LiveAudioSession: React.FC = () => {
                 <span className="font-medium">Speaking...</span>
             </div>
         )}
-        {status === 'idle' && <span className="text-gray-400">Tap microphone to start</span>}
+        {status === 'idle' && !error && <span className="text-gray-400">Tap microphone to start</span>}
       </div>
       
       <div className="p-4 bg-green-50 rounded-lg border border-green-100 text-sm text-green-800 max-w-sm">
