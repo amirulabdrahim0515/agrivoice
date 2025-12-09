@@ -1,0 +1,9 @@
+{
+  "name": "AgriVoice Assistant",
+  "description": "An AI-powered assistant for smallholder farmers featuring real-time voice diagnostics, image analysis, and grounded agricultural search.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ]
+}
